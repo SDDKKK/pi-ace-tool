@@ -8,6 +8,7 @@ import { emptyIndex, getAllBlobHashes, loadIndex, saveIndex, type FileEntry, typ
 import { getAceApiIdentity, searchCodebase, uploadBlobs } from "./api.js";
 import { buildSearchResultHeader, extractResultPaths } from "./results.js";
 import { normalizeProjectPath } from "./path-normalizer.js";
+import { indexLocal } from "./local.js";
 
 export interface SearchContextParams {
 	query: string;
@@ -171,7 +172,12 @@ async function processCandidates(candidates: FileCandidate[], oldIndex: IndexDat
 	return results.sort((a, b) => a.candidate.relativePath.localeCompare(b.candidate.relativePath));
 }
 
-export async function indexProject(projectRoot: string, config: AceToolConfig, onProgress?: (message: string) => void, signal?: AbortSignal): Promise<{ index: IndexData; stats: IndexStats; partial: boolean }> {
+export async function indexProject(projectRoot: string, config: AceToolConfig, onProgress?: (message: string) => void, signal?: AbortSignal) {
+	if (config.apiMode === "local") return indexLocal(projectRoot, config, onProgress, signal);
+	return indexRemote(projectRoot, config, onProgress, signal);
+}
+
+async function indexRemote(projectRoot: string, config: AceToolConfig, onProgress?: (message: string) => void, signal?: AbortSignal): Promise<{ index: IndexData; stats: IndexStats; partial: boolean }> {
 	const configHash = calculateConfigHash(config.maxLinesPerBlob, getAceApiIdentity(config));
 	onProgress?.("Scanning project files...");
 	const candidates = await collectFileCandidates(projectRoot, { maxFileBytes: config.maxFileBytes });
@@ -250,14 +256,23 @@ export async function runSearchContext(params: SearchContextParams, config: AceT
 	const projectRoot = normalizeProjectPath(params.projectRootPath, cwd);
 	await assertProjectRoot(projectRoot);
 
-	const { index, stats, partial } = await indexProject(projectRoot, config, onProgress, signal);
+	if (config.apiMode === "local") {
+		const { stats, hits } = await indexLocal(projectRoot, config, onProgress, signal, query);
+		const files = [...new Set(hits.map(hit => hit.path))];
+		const text = hits.map(h => `${h.path}:${h.line}-${h.last}\n${h.body}`).join("\n\n");
+		return formatResult(projectRoot, query, stats, false, files, text || "No indexable local code found.");
+	}
+	const { index, stats, partial } = await indexRemote(projectRoot, config, onProgress, signal);
 	const blobNames = getAllBlobHashes(index);
 	if (blobNames.length === 0) throw new Error("No blobs found after indexing");
 
 	onProgress?.(`Searching ${blobNames.length} chunks...`);
 	const rawText = await searchCodebase(config, query, blobNames, signal);
-	const files = extractResultPaths(rawText);
-	const header = buildSearchResultHeader({ projectRoot, query, blobCount: blobNames.length, files });
+	return formatResult(projectRoot, query, stats, partial, extractResultPaths(rawText), rawText);
+}
+
+function formatResult(projectRoot: string, query: string, stats: IndexStats, partial: boolean, files: string[], rawText: string): SearchContextResult {
+	const header = buildSearchResultHeader({ projectRoot, query, blobCount: stats.totalBlobs, files });
 	const enrichedText = `${header}\n\n${rawText}`;
 	const truncated = truncateHead(enrichedText);
 	let text = truncated.text;
@@ -270,7 +285,7 @@ export async function runSearchContext(params: SearchContextParams, config: AceT
 		details: {
 			projectRoot,
 			stats,
-			blobCount: blobNames.length,
+			blobCount: stats.totalBlobs,
 			partial,
 			files,
 		},

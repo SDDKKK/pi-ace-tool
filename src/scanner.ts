@@ -12,6 +12,7 @@ export interface IgnoreRule {
 
 export interface ScanOptions {
 	maxFileBytes: number;
+	alwaysExclude?: RegExp;
 }
 
 export interface FileCandidate {
@@ -20,6 +21,7 @@ export interface FileCandidate {
 	size: number;
 	mtimeMs: number;
 	mtimeNs?: string;
+	ctimeNs?: string;
 }
 
 const DEFAULT_EXCLUDE_PATTERNS = [
@@ -453,7 +455,7 @@ export async function collectFileCandidates(projectRoot: string, options: ScanOp
 			const relativePath = toRelativePosix(root, absolutePath);
 			if (!isSafeRelativePath(relativePath)) continue;
 
-			if (entry.isSymbolicLink()) continue;
+			if (entry.isSymbolicLink() || options.alwaysExclude?.test(entry.name)) continue;
 
 			if (entry.isDirectory()) {
 				if (!isIgnored(relativePath, true, rules)) {
@@ -476,6 +478,7 @@ export async function collectFileCandidates(projectRoot: string, options: ScanOp
 					size,
 					mtimeMs: Number(metadata.mtimeMs),
 					mtimeNs: metadata.mtimeNs.toString(),
+					ctimeNs: metadata.ctimeNs.toString(),
 				});
 			} catch {
 				// File disappeared or cannot be stat'ed; skip it.

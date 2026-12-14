@@ -27,6 +27,8 @@ import { enhancePrompt, stripEnhanceMarkers } from "./prompt-enhancer.js";
 import { clearIndex, getIndexFilePath, loadIndex } from "./cache.js";
 import { calculateConfigHash } from "./chunker.js";
 import { getAceApiIdentity } from "./api.js";
+import { cantoDir } from "./canto.js";
+import { clearLocal, closeLocal, localPath, localStatus } from "./local.js";
 import { normalizeProjectPath } from "./path-normalizer.js";
 
 const SEARCH_CONTEXT_PARAMS = Type.Object({
@@ -378,7 +380,6 @@ type ConfigUiContext = {
 	modelRegistry?: {
 		getAvailable: () => Model<Api>[];
 		find: (provider: string, modelId: string) => Model<Api> | undefined;
-		getApiKeyAndHeaders: (model: Model<Api>) => Promise<{ ok: true; apiKey?: string; headers?: Record<string, string> } | { ok: false; error: string }>;
 	};
 	ui: {
 		select: (title: string, items: string[]) => Promise<string | undefined>;
@@ -434,16 +435,13 @@ function updateConfigStatus(ctx: ConfigUiContext): void {
 	ctx.ui.setStatus("ace-tool", validateConfig(config).length > 0 ? "ace: unconfigured" : undefined);
 }
 
-function apiModeLabel(mode: AceApiMode | undefined): string {
-	return mode ?? "compat";
-}
-
 const API_MODE_DETAILS = [
 	"选择 search_context / /ace-index / official /ace-enhance 使用哪条 API 链路。",
 	"",
 	"compat：继续使用 ACE_TOOL_BASE_URL + ACE_TOOL_TOKEN 指向的 Augment 兼容中转。",
 	"official-oauth：读取 Augment OAuth session，直连 session.tenantURL；需要先 /ace-login 或设置 AUGMENT_SESSION_AUTH。",
 	"auto：优先 official-oauth；没有 session 时回退 compat。",
+	"local：在本机运行 Canto，不上传索引，不回退到远程检索。",
 	"",
 	"环境变量：ACE_TOOL_API_MODE",
 	"配置文件字段：apiMode",
@@ -471,6 +469,12 @@ async function configureApiMode(ctx: ConfigUiContext, scope: AceToolConfigScope)
 			description: "有官方 session 就直连官方；否则回退中转。",
 			details: "适合过渡期使用。存在 AUGMENT_SESSION_AUTH 或 session 文件时走 official-oauth；没有 session 时走 compat。",
 		},
+		{
+			value: "local",
+			label: "local（本机 Canto）",
+			description: "使用本地 MLX 模型，不需要 Augment 凭据。",
+			details: "按需启动 Canto 子进程。索引和检索均在本机完成，失败时不联网。Pi 的对话模型仍会接收返回的片段。",
+		},
 		{ value: "clear", label: "清除 / 使用默认值", description: "删除 apiMode 字段，回到默认 compat。", details: "清除 apiMode 字段；默认值为 compat。" },
 	]);
 	if (!choice) return;
@@ -478,8 +482,10 @@ async function configureApiMode(ctx: ConfigUiContext, scope: AceToolConfigScope)
 	if (choice === "clear") delete config.apiMode;
 	else config.apiMode = choice as AceApiMode;
 	writeStoredConfig(scope, ctx.cwd, config);
+	const active = loadConfig(ctx.cwd).apiMode;
+	if (active !== "local") closeLocal();
 	updateConfigStatus(ctx);
-	ctx.ui.notify(`已保存 API 模式到${scopeName(scope)}配置：${choice === "clear" ? "compat(default)" : choice}`, "info");
+	ctx.ui.notify(`已保存${scopeName(scope)}配置：${config.apiMode ?? "已清除"}，当前生效模式：${active}`, "info");
 }
 
 function progressStatus(message: string): string {
@@ -975,8 +981,8 @@ async function configureScopeMenu(ctx: ConfigUiContext, scope: AceToolConfigScop
 		const choice = await selectConfigItem(ctx, `${scopeName(scope)} ace-tool 配置`, [
 			{
 				value: "api-mode",
-				label: `API 模式 = ${apiModeLabel(stored.apiMode)}`,
-				description: "选择兼容中转、官方 OAuth 直连或自动回退。",
+				label: `API 模式 = ${stored.apiMode ?? `未设置（当前 ${loadConfig(ctx.cwd).apiMode}）`}`,
+				description: "选择本机 Canto、兼容中转、官方 OAuth 直连或自动回退。",
 				details: API_MODE_DETAILS,
 			},
 			...BASIC_CONFIG_FIELDS.map((field) => ({
@@ -1041,10 +1047,11 @@ async function runConfigWizard(args: string, ctx: ConfigUiContext): Promise<void
 }
 
 export default function piAceToolExtension(pi: ExtensionAPI) {
+	pi.on("session_shutdown", closeLocal);
 	pi.registerTool({
 		name: "search_context",
 		label: "Search Context",
-		description: "Semantic codebase discovery through an Augment-compatible API. It indexes new or changed project code and returns relevant project context for natural-language implementation questions; output may be truncated to 50KB/2000 lines. Configure compat mode with ACE_TOOL_BASE_URL and ACE_TOOL_TOKEN, official OAuth with /ace-login, ~/.augment/session.json, or AUGMENT_SESSION_AUTH; auto mode prefers OAuth and falls back to compat.",
+		description: "Semantic codebase discovery with local Canto or an Augment-compatible API. It indexes new or changed project code and returns relevant project context for natural-language implementation questions; output may be truncated to 50KB/2000 lines. Choose local in /ace-config to index and retrieve on this machine with no remote fallback. Remote modes: compat, official-oauth, auto.",
 		promptSnippet: "Find project files and implementation context when the relevant code or flow is not yet known.",
 		promptGuidelines: [
 			"Use search_context early when project files, components, flows, architecture, behavior, or tests relevant to the task are unknown.",
@@ -1172,6 +1179,16 @@ export default function piAceToolExtension(pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const config = loadConfig(ctx.cwd);
 			const projectRoot = normalizeProjectPath(args.trim(), ctx.cwd);
+			if (config.apiMode === "local") {
+				const counts = await localStatus(projectRoot);
+				ctx.ui.notify([
+					"ace-tool · local · Canto (MLX)", `project: ${projectRoot}`, `runtime: ${cantoDir}`,
+					`index: ${localPath(projectRoot)}`, `files: ${counts.files} · chunks: ${counts.chunks}`,
+					counts.chunks ? "Incremental updates on search" : "Run /ace-index or use search_context to build the index",
+					"Local retrieval only · no Augment fallback",
+				].join("\n"), "info");
+				return;
+			}
 			const configHash = calculateConfigHash(config.maxLinesPerBlob, getAceApiIdentity(config));
 			const index = await loadIndex(projectRoot, configHash, config.indexDirName, config.indexFileName);
 			const fileCount = Object.keys(index.entries).length;
@@ -1267,7 +1284,8 @@ export default function piAceToolExtension(pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const config = loadConfig(ctx.cwd);
 			const projectRoot = normalizeProjectPath(args.trim(), ctx.cwd);
-			await clearIndex(projectRoot, config.indexDirName, config.indexFileName);
+			if (config.apiMode === "local") await clearLocal(projectRoot);
+			else await clearIndex(projectRoot, config.indexDirName, config.indexFileName);
 			ctx.ui.notify(`Cleared ace-tool index cache for ${projectRoot}. Run /ace-index to rebuild it now, or let the next search_context call rebuild it.`, "info");
 		},
 	});
@@ -1349,9 +1367,8 @@ export default function piAceToolExtension(pi: ExtensionAPI) {
 				return;
 			}
 
-			const auth = model ? await ctx.modelRegistry.getApiKeyAndHeaders(model) : undefined;
-			if (auth && !auth.ok) {
-				ctx.ui.notify(`提示词增强模型鉴权不可用：${auth.error}`, "warning");
+			if (config.apiMode === "local" && config.promptEnhancerMode === "official") {
+				ctx.ui.notify("local 模式不调用 Augment。请显式选择 pi-model；该模型可能会把提示词和所选上下文发往远程。", "warning");
 				return;
 			}
 
@@ -1389,7 +1406,7 @@ export default function piAceToolExtension(pi: ExtensionAPI) {
 					conversationHistory: buildRecentConversationHistory(ctx),
 					includeSearchContext,
 					model,
-					auth: auth && auth.ok ? { apiKey: auth.apiKey, headers: auth.headers } : undefined,
+					modelRegistry: ctx.modelRegistry,
 					onProgress: (message) => {
 						latestStatus = message;
 						aceStatus.progress(message);

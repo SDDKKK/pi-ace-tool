@@ -17,7 +17,8 @@
     ]
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:local": "tsc --outDir .tmp-build && cp src/canto.py .tmp-build/ && node --test test/local.test.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

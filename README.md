@@ -2,6 +2,15 @@
 
 `pi-ace-tool` 是一个原生 TypeScript pi 扩展，参考 [ace-tool-rs](https://github.com/missdeer/ace-tool-rs) 的代码库索引、语义检索和提示词增强思路，为 pi 提供 Augment 兼容的代码库语义搜索能力。
 
+## 本地 Canto 模式（此 fork）
+
+在 Pi 中加载这个目录，不要同时启用原版插件。运行 `/ace-config global` → `API 模式` → `local（本机 Canto）`，或设置 `ACE_TOOL_API_MODE=local`。用 `/ace-status` 核对当前模式。无需 Augment 登录或 HTTP 服务。
+
+- 需要支持 `node:sqlite` 及 FTS5 的 Node.js，以及独立的 Apple Silicon MLX 环境。默认目录 `~/projects/service/canto/`，可用环境变量 `ACE_TOOL_CANTO_DIR` 指定受信任的绝对路径。该目录须提供 `.venv/bin/python` 和 `main.py` 中离线加载 Canto-0.6B MLX 8-bit 的 `load_model()`。不要指向待搜索的仓库。
+- 首次 `/ace-index` 或 `search_context` 启动 Python 子进程，复用模型，退出会话或 `/reload` 时释放。每次搜索增量更新当前项目；`/ace-clear-index` 只清空当前项目的本地缓存。缓存包含代码原文和向量，按项目真实路径分库存放于 `~/.cache/pi-ace-tool/`，不写入代码库。
+- 按实际 token 数切分并尽量保留行边界，默认每块约 384 tokens，含路径和结束标记不超过 512。Canto 查询增强与 SQLite FTS5 BM25 分别召回，按名次融合后对最多 6 个候选联合重排，返回最多 5 段及起止行号。`maxLinesPerBlob`、上传参数及 JSON 索引路径仅用于远程模式。
+- 本地检索失败会报错，不会切换到 Augment。**本地检索不等于对话离线**：返回片段可进入 Pi 的对话模型。`/ace-enhance` 的 `official` 模式在 local 下禁用，显式选择 `pi-model` 时会向所选模型发送提示词和请求的上下文。请用 `.aceignore` 排除敏感文件。
+
 核心能力：
 
 - 注册 pi 原生工具：`search_context`
@@ -39,7 +48,7 @@
 
 ### pi 原生体验
 
-- `/ace-config` 中文交互式配置菜单：可切换 `compat` / `official-oauth` / `auto` API 模式，菜单项说明随光标切换显示并保持固定高度
+- `/ace-config` 中文交互式配置菜单：可切换 `local` / `compat` / `official-oauth` / `auto` API 模式，菜单项说明随光标切换显示并保持固定高度
 - `/ace-login` / `/ace-logout` 管理官方 Augment OAuth session
 - `/ace-status` 直观状态面板
 - `/ace-init` 初始化推荐 `.aceignore` / `.gitignore`
@@ -78,7 +87,7 @@
 
 ## 安装
 
-### 通过 GitHub 安装
+### 通过 GitHub 安装原版（不含 local）
 
 ```bash
 pi install https://github.com/justhil/pi-ace-tool
@@ -104,12 +113,7 @@ pi -e https://github.com/justhil/pi-ace-tool
 
 ### 本地开发加载
 
-```bash
-git clone https://github.com/justhil/pi-ace-tool.git
-cd pi-ace-tool
-npm install
-pi -e .
-```
+在本 fork 的工作目录中运行 `pi -ne -e .` 临时测试；长期使用时将 Pi 全局 `settings.json` 的 `packages` 中原版插件来源替换为本 fork 的绝对路径，再执行 `/reload`。本地路径直接加载 TypeScript 源码，`npm ci` 仅开发检查需要。
 
 ---
 
@@ -193,6 +197,7 @@ pi -e .
 
 | 模式 | 说明 |
 |---|---|
+| `local` | 本机 Canto 检索，独立 SQLite 缓存，不回退到远端。 |
 | `compat` | 默认旧行为。使用 `ACE_TOOL_BASE_URL` + `ACE_TOOL_TOKEN` 调用 Augment 兼容中转。 |
 | `official-oauth` | 使用 Augment OAuth session 直连官方 tenant API。先运行 `/ace-login`，或复用 `auggie login` 生成的 `~/.augment/session.json`。 |
 | `auto` | 优先使用官方 OAuth session；没有 session 时回退 `compat`。 |
@@ -216,7 +221,7 @@ export AUGMENT_SESSION_AUTH='{"accessToken":"...","tenantURL":"https://xxx.augme
 
 | 配置文件字段 | 环境变量 | 默认值 | 说明 |
 |---|---|---:|---|
-| `apiMode` | `ACE_TOOL_API_MODE` | `compat` | `compat`、`official-oauth` 或 `auto` |
+| `apiMode` | `ACE_TOOL_API_MODE` | `compat` | `local`、`compat`、`official-oauth` 或 `auto` |
 | `baseUrl` | `ACE_TOOL_BASE_URL` | - | compat / auto 回退时使用的 Augment 兼容 API Base URL |
 | `token` | `ACE_TOOL_TOKEN` | - | compat / auto 回退时使用的 API Token |
 | `augmentSessionPath` | `ACE_TOOL_AUGMENT_SESSION_PATH` | `~/.augment/session.json` | official-oauth / auto 读取和 `/ace-login` 写入的 session 文件 |
@@ -293,7 +298,7 @@ export AUGMENT_SESSION_AUTH='{"accessToken":"...","tenantURL":"https://xxx.augme
 ## 与 ace-tool-rs 的差异
 
 - 不实现 MCP stdio server，直接注册 pi 原生工具和命令
-- `search_context` 主链路对齐 ace-tool-rs，但本地缓存使用 JSON，不兼容 Rust 版 bincode `index.bin`
+- 远程模式的 `search_context` 主链路对齐 ace-tool-rs，但使用 JSON 缓存；`local` 使用 SQLite。二者都不兼容 Rust 版 bincode `index.bin`
 - 提示词增强做成显式 `/ace-enhance` 命令，不默认暴露 `enhance_prompt` agent 工具
 - 第三方模型增强调用 pi 原生模型系统，而不是在扩展里直接维护第三方 API key
 - 上传策略实现了 TypeScript 版自适应并发/超时，但细节不保证与 Rust 版完全一致
@@ -307,6 +312,7 @@ export AUGMENT_SESSION_AUTH='{"accessToken":"...","tenantURL":"https://xxx.augme
 ```bash
 npm install
 npm run typecheck
+npm run test:local  # 需要已部署 Canto；使用临时项目，不连接 Augment
 ```
 
 本地 smoke test：

@@ -1,5 +1,5 @@
 import type { Api, AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
-import { completeSimple } from "@earendil-works/pi-ai";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AceToolConfig } from "./config.js";
 import { enhancePromptOfficial, extractEnhancedPrompt, parseChatHistory, replaceToolNames } from "./api.js";
 import { runSearchContext } from "./search-context.js";
@@ -17,11 +17,6 @@ const PI_MODEL_SYSTEM_PROMPT = "You rewrite user instructions without answering 
 const SEARCH_CONTEXT_CHAR_LIMIT = 12_000;
 const NO_RELEVANT_CODE_CONTEXT = "No relevant code context found for your query.";
 
-export interface NativeModelAuth {
-	apiKey?: string;
-	headers?: Record<string, string>;
-}
-
 export interface EnhancePromptOptions {
 	mode: "official" | "pi-model";
 	projectRoot: string;
@@ -29,7 +24,7 @@ export interface EnhancePromptOptions {
 	conversationHistory?: string;
 	includeSearchContext?: boolean;
 	model?: Model<Api>;
-	auth?: NativeModelAuth;
+	modelRegistry: ExtensionContext["modelRegistry"];
 	onProgress?: (message: string) => void;
 	signal?: AbortSignal;
 }
@@ -149,12 +144,19 @@ async function enhanceWithPiModel(options: EnhancePromptOptions, promptForEnhanc
 		systemPrompt: PI_MODEL_SYSTEM_PROMPT,
 		messages: buildPiModelMessages(options.conversationHistory, finalPrompt),
 	};
-	const response = await completeSimple(options.model, context, {
-		maxTokens: Math.min(4096, options.model.maxTokens || 4096),
-		signal: options.signal,
-		apiKey: options.auth?.apiKey,
-		headers: options.auth?.headers,
-	});
+	const settings = { maxTokens: Math.min(4096, options.model.maxTokens || 4096), signal: options.signal };
+	const registry = options.modelRegistry;
+	let response: AssistantMessage;
+	if ("complete" in registry && typeof registry.complete === "function") {
+		response = await registry.complete(options.model, context, settings);
+	} else {
+		// Pi 0.74 (upstream lockfile) predates the registry completion API.
+		const ai = await import("@earendil-works/pi-ai");
+		if (!("completeSimple" in ai) || typeof ai.completeSimple !== "function") throw new Error("Unsupported Pi completion API");
+		const auth = await options.modelRegistry.getApiKeyAndHeaders(options.model);
+		if (!auth.ok) throw new Error(auth.error);
+		response = await ai.completeSimple(options.model, context, { ...settings, apiKey: auth.apiKey, headers: auth.headers });
+	}
 	const text = assistantText(response, modelLabel);
 	return replaceToolNames(extractEnhancedPrompt(text) ?? text);
 }

@@ -92,6 +92,7 @@ function makeTimeoutSignal(timeoutMs: number, parent?: AbortSignal): { signal: A
 }
 
 export function getAceApiIdentity(config: AceToolConfig): string {
+	if (config.apiMode === "local") return "local:canto";
 	const session = getAugmentSession(config.augmentSessionPath);
 	if (config.apiMode === "official-oauth") return session ? `official-oauth:${session.tenantURL}` : "official-oauth:unconfigured";
 	if (config.apiMode === "auto" && session) return `official-oauth:${session.tenantURL}`;
@@ -100,6 +101,7 @@ export function getAceApiIdentity(config: AceToolConfig): string {
 }
 
 function resolveAceEndpoint(config: AceToolConfig): ResolvedAceEndpoint {
+	if (config.apiMode === "local") throw new Error("Local mode does not call Augment. For /ace-enhance, select pi-model explicitly.");
 	const session = getAugmentSession(config.augmentSessionPath);
 	if (config.apiMode === "official-oauth") {
 		if (!session) throw new Error("Augment OAuth session not found. Run /ace-login or set AUGMENT_SESSION_AUTH.");

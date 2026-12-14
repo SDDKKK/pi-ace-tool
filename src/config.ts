@@ -5,7 +5,7 @@ import { getAugmentSession } from "./augment-auth.js";
 
 export type AceToolConfigScope = "project" | "global";
 
-export type AceApiMode = "compat" | "official-oauth" | "auto";
+export type AceApiMode = "compat" | "official-oauth" | "auto" | "local";
 
 export type AcePromptEnhancerMode = "official" | "pi-model";
 
@@ -68,7 +68,7 @@ function maybeApiMode(value: unknown): AceApiMode | undefined {
 	const lower = value.trim().toLowerCase();
 	if (lower === "compat" || lower === "proxy" || lower === "relay") return "compat";
 	if (lower === "official-oauth" || lower === "official" || lower === "oauth" || lower === "augment") return "official-oauth";
-	if (lower === "auto") return "auto";
+	if (lower === "auto" || lower === "local") return lower;
 	return undefined;
 }
 
@@ -245,14 +245,14 @@ export function loadConfig(cwd?: string): AceToolConfig {
 export function validateConfig(config: AceToolConfig): string[] {
 	const issues: string[] = [];
 	const hasCompatConfig = Boolean(config.baseUrl && config.token);
-	const hasAugmentSession = Boolean(getAugmentSession(config.augmentSessionPath));
+	const hasAugmentSession = config.apiMode !== "local" && Boolean(getAugmentSession(config.augmentSessionPath));
 
 	if (config.apiMode === "compat") {
 		if (!config.baseUrl) issues.push("ACE_TOOL_BASE_URL/baseUrl is required in compat API mode");
 		if (!config.token) issues.push("ACE_TOOL_TOKEN/token is required in compat API mode");
 	} else if (config.apiMode === "official-oauth") {
 		if (!hasAugmentSession) issues.push("Augment OAuth session is required in official-oauth API mode; run /ace-login or set AUGMENT_SESSION_AUTH");
-	} else if (!hasAugmentSession && !hasCompatConfig) {
+	} else if (config.apiMode === "auto" && !hasAugmentSession && !hasCompatConfig) {
 		issues.push("auto API mode requires either Augment OAuth session (/ace-login or AUGMENT_SESSION_AUTH) or ACE_TOOL_BASE_URL + ACE_TOOL_TOKEN");
 	}
 
