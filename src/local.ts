@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { IndexStats } from "./cache.js";
-import { canto, cantoDir, closeCanto } from "./canto.js";
+import { canto, cantoDir, cantoPid, closeCanto } from "./canto.js";
 import { processFileContent } from "./chunker.js";
 import type { AceToolConfig } from "./config.js";
 import { collectFileCandidates } from "./scanner.js";
@@ -36,15 +36,26 @@ export async function localStatus(root: string) {
 
 // Serialize operations across background indexing, commands and parallel tool calls.
 let lifetime = new AbortController();
+let idleTimer: NodeJS.Timeout | undefined;
 export function closeLocal(): void {
+	clearTimeout(idleTimer);
 	lifetime.abort();
 	closeCanto();
 	lifetime = new AbortController();
 }
 
 let pending = Promise.resolve();
-function serial<T>(run: () => Promise<T>): Promise<T> {
-	const task = pending.then(run);
+function serial<T>(run: () => Promise<T>, keepAliveSecs?: number): Promise<T> {
+	const task = pending.then(async () => {
+		if (keepAliveSecs === undefined) return run(); // Cache maintenance doesn't use the model.
+		// Cover the entire operation, including gaps between encoding batches and reranking.
+		clearTimeout(idleTimer);
+		try {
+			return await run();
+		} finally {
+			if (cantoPid() !== undefined) idleTimer = setTimeout(closeCanto, keepAliveSecs * 1000).unref();
+		}
+	});
 	pending = task.then(() => {}, () => {});
 	return task;
 }
@@ -133,5 +144,5 @@ export function indexLocal(root: string, config: AceToolConfig, progress?: (s: s
 			// SQLite rolls back pending changes on close if the model failed or was cancelled.
 			db.close();
 		}
-	});
+	}, config.localKeepAliveSecs);
 }

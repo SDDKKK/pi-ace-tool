@@ -3,8 +3,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { SelectList, Text, truncateToWidth, type Component, type SelectItem, type SelectListTheme, type TUI } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 import {
+	DEFAULT_KEEP_ALIVE_SECS,
 	deleteStoredConfig,
 	getConfigFilePath,
+	keepAliveSecs,
 	loadConfig,
 	readStoredConfig,
 	type AceToolConfigScope,
@@ -27,7 +29,7 @@ import { enhancePrompt, stripEnhanceMarkers } from "./prompt-enhancer.js";
 import { clearIndex, getIndexFilePath, loadIndex } from "./cache.js";
 import { calculateConfigHash } from "./chunker.js";
 import { getAceApiIdentity } from "./api.js";
-import { cantoDir } from "./canto.js";
+import { cantoDir, cantoPid } from "./canto.js";
 import { clearLocal, closeLocal, localPath, localStatus } from "./local.js";
 import { normalizeProjectPath } from "./path-normalizer.js";
 
@@ -120,6 +122,7 @@ const CONFIG_ENV_NAMES = [
 	"ACE_TOOL_INDEX_FILE",
 	"ACE_TOOL_ALLOW_HTTP",
 	"ACE_TOOL_AUTO_INDEX_ON_SESSION_START",
+	"ACE_TOOL_LOCAL_KEEP_ALIVE_SECS",
 	"ACE_TOOL_PROMPT_ENHANCER_MODE",
 	"ACE_TOOL_PROMPT_ENHANCER_MODEL",
 	"ACE_TOOL_PROMPT_ENHANCER_INCLUDE_SEARCH_CONTEXT",
@@ -412,6 +415,7 @@ const BASIC_CONFIG_FIELDS: ConfigField[] = [
 ];
 
 const ADVANCED_CONFIG_FIELDS: ConfigField[] = [
+	{ key: "localKeepAliveSecs", env: "ACE_TOOL_LOCAL_KEEP_ALIVE_SECS", label: "Canto 空闲释放秒数", kind: "number", defaultValue: DEFAULT_KEEP_ALIVE_SECS, description: "仅 local 模式。下次索引或搜索完成后开始计时，空闲到期释放模型，保留磁盘索引。" },
 	{ key: "maxLinesPerBlob", env: "ACE_TOOL_MAX_LINES_PER_BLOB", label: "每个 blob 最大行数", kind: "number", defaultValue: 800, description: "每个索引代码块的最大源码行数。数值越小，检索粒度越细但上传块更多；数值越大，块数量更少但检索上下文更粗。" },
 	{ key: "retrievalTimeoutSecs", env: "ACE_TOOL_RETRIEVAL_TIMEOUT_SECS", label: "检索超时秒数", kind: "number", defaultValue: 60, description: "远程语义检索和官方提示词增强请求的超时时间。只有在 API 较慢或项目很大时才建议调高。" },
 	{ key: "uploadTimeoutSecs", env: "ACE_TOOL_UPLOAD_TIMEOUT_SECS", label: "上传超时秒数", kind: "number", defaultValue: 30, description: "上传批次的基础超时时间。自适应上传器可能会按运行情况调整；该值作为初始值或覆盖值。" },
@@ -763,8 +767,8 @@ async function editNumberField(ctx: ConfigUiContext, scope: AceToolConfigScope, 
 		updateConfigStatus(ctx);
 		return true;
 	}
-	const parsed = Number.parseInt(trimmed, 10);
-	if (!Number.isFinite(parsed) || parsed <= 0) {
+	const parsed = field.key === "localKeepAliveSecs" ? keepAliveSecs(trimmed) : Number.parseInt(trimmed, 10);
+	if (parsed === undefined || !Number.isFinite(parsed) || parsed <= 0) {
 		ctx.ui.notify(`${field.env} 必须是正整数。`, "warning");
 		return false;
 	}
@@ -1181,8 +1185,10 @@ export default function piAceToolExtension(pi: ExtensionAPI) {
 			const projectRoot = normalizeProjectPath(args.trim(), ctx.cwd);
 			if (config.apiMode === "local") {
 				const counts = await localStatus(projectRoot);
+				const pid = cantoPid();
 				ctx.ui.notify([
 					"ace-tool · local · Canto (MLX)", `project: ${projectRoot}`, `runtime: ${cantoDir}`,
+					`worker: ${pid ? `PID ${pid}` : "stopped"} · idle timeout: ${config.localKeepAliveSecs}s`,
 					`index: ${localPath(projectRoot)}`, `files: ${counts.files} · chunks: ${counts.chunks}`,
 					counts.chunks ? "Incremental updates on search" : "Run /ace-index or use search_context to build the index",
 					"Local retrieval only · no Augment fallback",

@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { searchCodebase, enhancePromptOfficial } from "../.tmp-build/api.js";
-import { loadConfig, validateConfig } from "../.tmp-build/config.js";
+import { cantoPid } from "../.tmp-build/canto.js";
+import { DEFAULT_KEEP_ALIVE_SECS, keepAliveSecs, loadConfig, validateConfig } from "../.tmp-build/config.js";
 import { clearLocal, closeLocal, localPath, localStatus } from "../.tmp-build/local.js";
 import { indexProject, runSearchContext } from "../.tmp-build/search-context.js";
 
@@ -70,6 +71,33 @@ test("offline hybrid search, incremental changes, deletion and per-project isola
 	assert.equal((await localStatus(other)).chunks, 1);
 	assert.ok(!existsSync(join(root, ".gitignore")));
 	assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("idle expiry resets on activity, never interrupts work and preserves the index", async t => {
+	const root = fixture(t);
+	writeFileSync(join(root, "sum.py"), "def add(x, y): return x+y");
+	assert.equal(DEFAULT_KEEP_ALIVE_SECS, 300);
+	assert.equal(keepAliveSecs("15"), 15);
+	for (const invalid of [0, -1, 2.5, "5ms", 2147484]) assert.equal(keepAliveSecs(invalid), undefined);
+	const local = { ...config, localKeepAliveSecs: 300 };
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	assert.equal(cantoPid(), undefined);
+	await indexProject(root, local);
+	const pid = cantoPid();
+	assert.ok(pid);
+	t.mock.timers.tick(299_999);
+	await runSearchContext({ query: "add" }, local, root, message => {
+		if (message.startsWith("Scanning")) t.mock.timers.tick(300_001);
+	});
+	assert.equal(cantoPid(), pid);
+	t.mock.timers.tick(299_999);
+	assert.equal(cantoPid(), pid);
+	assert.equal((await localStatus(root)).chunks, 1);
+	t.mock.timers.tick(1);
+	assert.equal(cantoPid(), undefined);
+	const next = await runSearchContext({ query: "add" }, local, root);
+	assert.equal(next.details.stats.cachedBlobs, 1);
+	assert.ok(cantoPid() && cantoPid() !== pid);
 });
 
 test("cancellation rolls back a partial reindex; the next search succeeds", async t => {

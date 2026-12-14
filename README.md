@@ -7,7 +7,9 @@
 在 Pi 中加载这个目录，不要同时启用原版插件。运行 `/ace-config global` → `API 模式` → `local（本机 Canto）`，或设置 `ACE_TOOL_API_MODE=local`。用 `/ace-status` 核对当前模式。无需 Augment 登录或 HTTP 服务。
 
 - 需要支持 `node:sqlite` 及 FTS5 的 Node.js，以及独立的 Apple Silicon MLX 环境。默认目录 `~/projects/service/canto/`，可用环境变量 `ACE_TOOL_CANTO_DIR` 指定受信任的绝对路径。该目录须提供 `.venv/bin/python` 和 `main.py` 中离线加载 Canto-0.6B MLX 8-bit 的 `load_model()`。不要指向待搜索的仓库。
-- 首次 `/ace-index` 或 `search_context` 启动 Python 子进程，复用模型，退出会话或 `/reload` 时释放。每次搜索增量更新当前项目；`/ace-clear-index` 只清空当前项目的本地缓存。缓存包含代码原文和向量，按项目真实路径分库存放于 `~/.cache/pi-ace-tool/`，不写入代码库。
+- 首次需要模型时启动 Python 子进程。索引或搜索结束后默认空闲 300 秒退出，下次按需重启；会话结束或 `/reload` 也会释放。可在 `/ace-config global` → 高级设置 → Canto 空闲释放秒数中调整，下次索引或搜索完成时使用新设置。`/ace-status` 可查看本会话的进程号和超时设置，不启动模型或延长计时。
+- 插件子进程将 MLX 的可复用空闲缓冲区缓存目标设为 256 MiB。这不是模型或进程的内存上限，不影响独立调用 Canto 的程序。
+- 每次搜索增量更新当前项目；`/ace-clear-index` 只清空当前项目的本地缓存。缓存包含代码原文和向量，按项目真实路径分库存放于 `~/.cache/pi-ace-tool/`，不写入代码库。
 - 按实际 token 数切分并尽量保留行边界，默认每块约 384 tokens，含路径和结束标记不超过 512。Canto 查询增强与 SQLite FTS5 BM25 分别召回，按名次融合后对最多 6 个候选联合重排，返回最多 5 段及起止行号。`maxLinesPerBlob`、上传参数及 JSON 索引路径仅用于远程模式。
 - 本地检索失败会报错，不会切换到 Augment。**本地检索不等于对话离线**：返回片段可进入 Pi 的对话模型。`/ace-enhance` 的 `official` 模式在 local 下禁用，显式选择 `pi-model` 时会向所选模型发送提示词和请求的上下文。请用 `.aceignore` 排除敏感文件。
 
@@ -222,6 +224,7 @@ export AUGMENT_SESSION_AUTH='{"accessToken":"...","tenantURL":"https://xxx.augme
 | 配置文件字段 | 环境变量 | 默认值 | 说明 |
 |---|---|---:|---|
 | `apiMode` | `ACE_TOOL_API_MODE` | `compat` | `local`、`compat`、`official-oauth` 或 `auto` |
+| `localKeepAliveSecs` | `ACE_TOOL_LOCAL_KEEP_ALIVE_SECS` | `300` | 本机 Canto 空闲释放时间（正整数秒），不影响正在运行的索引或搜索 |
 | `baseUrl` | `ACE_TOOL_BASE_URL` | - | compat / auto 回退时使用的 Augment 兼容 API Base URL |
 | `token` | `ACE_TOOL_TOKEN` | - | compat / auto 回退时使用的 API Token |
 | `augmentSessionPath` | `ACE_TOOL_AUGMENT_SESSION_PATH` | `~/.augment/session.json` | official-oauth / auto 读取和 `/ace-login` 写入的 session 文件 |

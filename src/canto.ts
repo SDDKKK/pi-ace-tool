@@ -28,6 +28,10 @@ let current: ReturnType<typeof start> | undefined;
 let queue = Promise.resolve();
 let generation = 0;
 
+export function cantoPid(): number | undefined {
+	return current?.child.pid;
+}
+
 export function closeCanto(): void {
 	generation++;
 	current?.child.stdin.end();

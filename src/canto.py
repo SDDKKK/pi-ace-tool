@@ -6,9 +6,13 @@ import runpy
 import sys
 from pathlib import Path
 
+import mlx.core as mx
 import numpy as np
 
 
+# Varying chunk lengths can leave many GiB of unused Metal buffers per Pi session.
+# This limits the reusable cache, not active model or inference memory.
+mx.set_cache_limit(256 * 1024 * 1024)
 runtime = runpy.run_path(str(Path.cwd() / 'main.py'))
 model = runtime['load_model']()
 

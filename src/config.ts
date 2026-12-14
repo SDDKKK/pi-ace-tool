@@ -3,6 +3,15 @@ import os from "node:os";
 import path from "node:path";
 import { getAugmentSession } from "./augment-auth.js";
 
+export const DEFAULT_KEEP_ALIVE_SECS = 300;
+
+// Node clamps a timeout larger than a signed 32-bit millisecond count to 1 ms.
+export function keepAliveSecs(value: unknown): number | undefined {
+	if (typeof value !== "number" && typeof value !== "string") return undefined;
+	const seconds = Number(value);
+	return Number.isInteger(seconds) && seconds > 0 && seconds * 1000 <= 2_147_483_647 ? seconds : undefined;
+}
+
 export type AceToolConfigScope = "project" | "global";
 
 export type AceApiMode = "compat" | "official-oauth" | "auto" | "local";
@@ -25,6 +34,7 @@ export interface StoredAceToolConfig {
 	indexFileName?: string;
 	allowHttp?: boolean;
 	autoIndexOnSessionStart?: boolean;
+	localKeepAliveSecs?: number;
 	promptEnhancerMode?: AcePromptEnhancerMode;
 	promptEnhancerModel?: string;
 	promptEnhancerIncludeSearchContext?: boolean;
@@ -45,6 +55,7 @@ export interface AceToolConfig {
 	indexDirName: string;
 	indexFileName: string;
 	autoIndexOnSessionStart: boolean;
+	localKeepAliveSecs: number;
 	promptEnhancerMode: AcePromptEnhancerMode;
 	promptEnhancerModel: string;
 	promptEnhancerIncludeSearchContext: boolean;
@@ -95,6 +106,7 @@ function normalizeStoredConfig(raw: unknown): StoredAceToolConfig {
 	const value = raw as Record<string, unknown>;
 	return cleanStoredConfig({
 		apiMode: maybeApiMode(value.apiMode) ?? maybeApiMode(value.ACE_TOOL_API_MODE),
+		localKeepAliveSecs: keepAliveSecs(value.localKeepAliveSecs) ?? keepAliveSecs(value.ACE_TOOL_LOCAL_KEEP_ALIVE_SECS),
 		baseUrl: maybeString(value.baseUrl) ?? maybeString(value.ACE_TOOL_BASE_URL),
 		token: maybeString(value.token) ?? maybeString(value.ACE_TOOL_TOKEN),
 		augmentSessionPath: maybeString(value.augmentSessionPath) ?? maybeString(value.ACE_TOOL_AUGMENT_SESSION_PATH),
@@ -118,6 +130,7 @@ function normalizeStoredConfig(raw: unknown): StoredAceToolConfig {
 export function cleanStoredConfig(config: StoredAceToolConfig): StoredAceToolConfig {
 	const cleaned: StoredAceToolConfig = {};
 	if (config.apiMode) cleaned.apiMode = config.apiMode;
+	if (keepAliveSecs(config.localKeepAliveSecs)) cleaned.localKeepAliveSecs = config.localKeepAliveSecs;
 	if (config.baseUrl) cleaned.baseUrl = config.baseUrl.trim();
 	if (config.token) cleaned.token = config.token.trim();
 	if (config.augmentSessionPath) cleaned.augmentSessionPath = config.augmentSessionPath.trim();
@@ -223,6 +236,7 @@ export function loadConfig(cwd?: string): AceToolConfig {
 
 	return {
 		apiMode: maybeApiMode(process.env.ACE_TOOL_API_MODE) ?? stored.apiMode ?? "compat",
+		localKeepAliveSecs: keepAliveSecs(process.env.ACE_TOOL_LOCAL_KEEP_ALIVE_SECS) ?? stored.localKeepAliveSecs ?? DEFAULT_KEEP_ALIVE_SECS,
 		baseUrl,
 		token,
 		augmentSessionPath: readStringSetting("ACE_TOOL_AUGMENT_SESSION_PATH", stored.augmentSessionPath),
